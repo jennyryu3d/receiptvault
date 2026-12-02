@@ -712,6 +712,7 @@ function ReceiptForm({ initial, ledger, paymentRefs, merchants, session, onDone,
   // 앱 안 카메라로 찍은 사진은 파일 고르기와 똑같은 길로 보낸다
   async function shotTaken(file) {
     setCamOpen(false);
+    setErr(''); setNote('');
     await handleImage(file, 'photo', photos.length === 0, '');
   }
 
@@ -983,6 +984,12 @@ function ReceiptForm({ initial, ledger, paymentRefs, merchants, session, onDone,
     // 이 시점의 장수를 세어둔다. setPhotos 는 곧바로 반영되지 않아서
     // 반복문 안에서 photos.length 를 보면 전부 "첫 장" 으로 읽힌다.
     const had = photos.length;
+    // 지난 메시지는 여기서 한 번만 치운다.
+    // 예전에는 사진 한 장마다 치웠다. 그래서 두 장을 한꺼번에 고르면
+    // 첫 장의 인식 결과에 대한 말(실패했다, 글자를 못 읽었다)이
+    // 둘째 장을 처리하면서 지워져 버렸다 — 화면에는 빈 칸만 남고
+    // 왜 비었는지는 아무 데도 안 적혀 있었다.
+    setErr(''); setNote('');
     for (let i = 0; i < files.length; i++) {
       // 하나씩 차례로. 한꺼번에 돌리면 폰 메모리가 튀고,
       // 첫 장의 인식이 끝나기 전에 둘째 장이 끼어든다.
@@ -993,7 +1000,6 @@ function ReceiptForm({ initial, ledger, paymentRefs, merchants, session, onDone,
 
   // 사진 한 장이 들어왔을 때 하는 일. 앱 안 카메라도, 갤러리도 여기로 모인다.
   async function handleImage(file, source, first, ofN) {
-    setErr(''); setNote('');
     setBusy(ofN ? '사진 ' + ofN + ' 정리하는 중...' : '이미지 정리하는 중...');
     setCameraLost(false);
     try { localStorage.removeItem(CAM_KEY); } catch (ex2) {}
@@ -1097,6 +1103,19 @@ function ReceiptForm({ initial, ledger, paymentRefs, merchants, session, onDone,
         needs_review: true,
         source: source || r.source,
       }));
+
+      // 다 읽었는데 금액도 가맹점도 날짜도 안 나온 경우.
+      //
+      // 예전에는 이럴 때 아무 말도 안 하고 빈 칸만 남았다. 화면만 보면
+      // 앱이 고장난 것처럼 보이는데, 실제로는 사진 속 글자가 너무 작아서
+      // 못 읽은 것이다 — 식탁까지 같이 찍힌 폰 사진에서 자주 난다.
+      // 왜 비었는지, 뭘 하면 되는지 그 자리에서 말해준다.
+      if (got.amount == null && !got.merchant && !got.purchased_at) {
+        setErr('사진은 읽었는데 글자를 거의 못 알아봤어. 영수증이 작게 나왔거나 ' +
+               '흐릿할 때 그래. 폰 사진 앱에서 영수증만 남기고 잘라낸 뒤 다시 올리거나, ' +
+               '「📷 영수증 촬영」으로 영수증만 화면에 꽉 채워 찍으면 대개 읽혀. ' +
+               '사진은 그대로 붙어 있으니 항목만 직접 넣고 저장해도 돼.');
+      }
     } catch (ex) {
       // 사진은 이미 붙어 있다. 인식만 실패한 것이니 그렇게 말한다.
       setErr('자동 인식 실패: ' + (ex.message || '알 수 없는 오류') +
@@ -1199,10 +1218,13 @@ function ReceiptForm({ initial, ledger, paymentRefs, merchants, session, onDone,
 
   // 거래일이 말이 되는지 본다.
   //
-  // 한국 영수증은 연도를 두 자리로 찍는다 — "26/08/18" 은 2026년 8월 18일이다.
-  // AI가 이걸 2014년으로 읽은 적이 있고, 그러면 조용히 세 가지가 한꺼번에 틀린다:
-  // 그 해의 환율로 환산되고, 그 해로 저장되고, 목록의 연도 칸에 없어서 사라진다.
-  // 막을 수는 없어도 눈에 띄게는 할 수 있다.
+  // 영수증마다 날짜 찍는 순서가 다르다. 카드 전표는 나라를 가리지 않고
+  // 연/월/일 로 찍는 일이 흔한데 — "26/11/23" 은 2026년 11월 23일이다 —
+  // AI가 이걸 일/월/연 으로 읽으면 2023년 11월 26일이 되어 버린다.
+  // 그러면 조용히 세 가지가 한꺼번에 틀린다: 그 해 환율로 환산되고,
+  // 그 해로 저장되고, 목록의 연도 칸에 없어서 사라진다.
+  // (예전 문구는 "한국 영수증은" 으로 시작해서, 미국 IKEA 영수증에서 이 일이
+  //  났을 때 오히려 사람을 헷갈리게 했다.)
   const dateWarn = useMemo(() => {
     if (!rec.purchased_at) return '';
     var d = new Date(rec.purchased_at + 'T00:00:00');
@@ -1215,11 +1237,66 @@ function ReceiptForm({ initial, ledger, paymentRefs, merchants, session, onDone,
     if (days > 550) {
       return '거래일이 ' + d.getFullYear() + '년으로 잡혀 있어 — 오늘과 ' +
              (days > 700 ? Math.round(days / 365) + '년쯤' : '1년 넘게') + ' 차이 나. ' +
-             '한국 영수증은 연도를 두 자리로 찍어서(26/08/18 = 2026년) AI가 잘못 읽을 때가 있어. ' +
+             '영수증에 「26/11/23」처럼 찍힌 날짜를 AI가 자리 순서를 바꿔 읽으면 이렇게 돼. ' +
              '연도가 틀리면 환율도 그 해 것으로 계산되니까 꼭 확인해줘.';
     }
     return '';
   }, [rec.purchased_at]);
+
+  // 자리를 바꿔 읽었다면 원래 무슨 날짜였을지 되짚어본다.
+  //
+  // 종이에 26/11/23 이 찍혀 있고 AI가 그걸 일/월/연 으로 읽었다면
+  // 저장된 값은 2023-11-26 이다. 같은 숫자를 연/월/일 로 읽은 값은
+  // "일" 과 "두 자리 연도" 를 맞바꾼 것 — 2026-11-23 이다.
+  // 날짜 셋 중 둘만 보고 고치게 하면 또 틀리니까, 계산해서 한 번에 넣어준다.
+  // 바꿔 읽은 값이 달력에 없는 날이거나 여전히 말이 안 되면 제안하지 않는다.
+  const dateAlt = useMemo(() => {
+    if (!rec.purchased_at) return '';
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rec.purchased_at);
+    if (!m) return '';
+    var yy = Number(m[1]) % 100, mo = Number(m[2]), dd = Number(m[3]);
+    var altY = 2000 + dd, altD = yy;
+    if (altD < 1 || altD > 31) return '';
+    var alt = new Date(altY, mo - 1, altD);
+    // 2월 30일 같은 날이면 날짜 객체가 조용히 다음 달로 넘어간다. 그건 아닌 것이다.
+    if (alt.getFullYear() !== altY || alt.getMonth() !== mo - 1 || alt.getDate() !== altD) {
+      return '';
+    }
+    var today = new Date(); today.setHours(0, 0, 0, 0);
+    var days = Math.round((today - alt) / 86400000);
+    if (days < 0 || days > 550) return '';
+    return altY + '-' + m[2] + '-' + String(altD).padStart(2, '0');
+  }, [rec.purchased_at]);
+
+  // AI가 날짜를 읽어낸 원래 글자. 화면에서 바로 대조하라고 보여준다.
+  const dateSeen = useMemo(() => {
+    var t = rec.ai_raw && rec.ai_raw.date_text;
+    return typeof t === 'string' ? t.trim().slice(0, 40) : '';
+  }, [rec.ai_raw]);
+
+  // AI가 날짜를 못 읽어서 오늘 날짜가 그대로 남아 있는 상태인가.
+  // 사람이 날짜를 한 번이라도 고치면 조건이 깨져서 안내가 사라진다.
+  const dateUnread = !!(rec.ai_raw && !rec.ai_raw.purchased_at &&
+                        rec.purchased_at === U.today());
+
+  // 영수증에 볼펜으로 동그라미 친 줄들. AI가 읽은 그대로 보여준다 —
+  // 금액을 고치는 게 아니라, 제대로 봤는지 사람이 확인하는 자리다.
+  // 틀렸으면 「다시 읽기」, 그래도 안 되면 아래 「나누기」에서 손으로 고치면 된다.
+  const marked = useMemo(() => {
+    var raw = rec.ai_raw && rec.ai_raw.marked_items;
+    if (!Array.isArray(raw)) return null;
+    var out = raw
+      .filter((x) => x && (x.label || x.amount != null))
+      .slice(0, 30)
+      .map((x) => ({
+        label: String(x.label == null ? '' : x.label).slice(0, 80),
+        amount: U.parseAmount(x.amount) || 0,
+      }));
+    return out.length ? out : null;
+  }, [rec.ai_raw]);
+  const markedTotal = marked
+    ? marked.reduce((s, x) => s + x.amount, 0)
+    : 0;
 
   const cat = window.RV_CAT(rec.category);
   // 분할 중이고 합계가 맞을 때만 분할 기준으로 계산한다. 안 맞는 중간 상태에서
@@ -1380,6 +1457,44 @@ function ReceiptForm({ initial, ledger, paymentRefs, merchants, session, onDone,
           </>
         )}
 
+        {/* 볼펜으로 표시한 줄을 AI가 뭐라고 읽었는지. 저장 전에 눈으로 맞춰보는 자리. */}
+        {marked && (
+          <div className="rv-marked">
+            <div className="rv-marked-head">
+              ✏️ 표시된 항목 {marked.length}개를 읽었어
+            </div>
+            <ul className="rv-marked-list">
+              {marked.map((m, i) => (
+                <li key={i}>
+                  <span>{m.label || '(이름 없음)'}</span>
+                  <strong>{U.inCurrency(m.amount, rec.currency || 'USD')}</strong>
+                </li>
+              ))}
+            </ul>
+            <div className="rv-marked-sum">
+              <span>표시한 것 합계</span>
+              <strong>{U.inCurrency(markedTotal, rec.currency || 'USD')}</strong>
+            </div>
+            <p className="rv-muted rv-small">
+              네가 동그라미 친 것과 맞는지 봐줘. 맞으면 아래 <strong>「나누기」</strong>에
+              세금까지 비례로 나눈 금액이 이미 들어가 있어 — 총액은 영수증 그대로 남아.
+              빠지거나 엉뚱한 게 있으면 다시 읽히거나 아래에서 직접 고치면 돼.
+            </p>
+            <button className="rv-btn-ghost rv-wide-sm" disabled={!!busy}
+                    onClick={redoExtract}>
+              🔄 다시 읽기
+            </button>
+          </div>
+        )}
+
+        {/* 표시를 아예 못 찾았을 때. 동그라미를 쳤는데 이 줄이 뜨면 다시 읽히면 된다. */}
+        {!marked && rec.ai_raw && photos.length > 0 && (
+          <p className="rv-muted rv-small rv-nomark">
+            볼펜 표시는 못 찾았어 — 영수증 전체를 하나로 읽었어. 동그라미를 쳤는데도
+            이 말이 나오면 <strong>🔄 대표 사진 다시 인식</strong>을 눌러봐.
+          </p>
+        )}
+
         {bigPhoto && (
           <div className="rv-lightbox" onClick={() => setBigPhoto(null)}>
             <img src={bigPhoto.url} alt="영수증" />
@@ -1392,7 +1507,42 @@ function ReceiptForm({ initial, ledger, paymentRefs, merchants, session, onDone,
                  onChange={(e) => set('purchased_at', e.target.value)} />
         </label>
         <p className="rv-muted rv-small">영수증에 찍힌 거래일이야. 목록도 이 날짜순으로 정렬돼.</p>
-        {dateWarn && <Banner kind="warn">{dateWarn}</Banner>}
+
+        {/* AI가 어느 글자를 보고 이 날짜를 만들었는지.
+            순서를 바꿔 읽는 실수는 결과만 봐서는 티가 안 난다 — 2026-05-11 이
+            맞는지는 종이에 11/05 로 찍혔는지 05/11 로 찍혔는지를 봐야 안다.
+            사진을 다시 열지 않고 여기서 바로 대조할 수 있게 한다. */}
+        {dateSeen && (
+          <p className="rv-muted rv-small rv-dateseen">
+            영수증에서 읽은 글자: <strong>{dateSeen}</strong>
+          </p>
+        )}
+
+        {/* 날짜를 아예 못 읽은 경우. 이때 칸에는 오늘 날짜가 들어가 있는데,
+            아무 말이 없으면 AI가 읽어낸 값처럼 보여서 그대로 저장된다.
+            고치면 저절로 사라진다. */}
+        {dateUnread && (
+          <Banner kind="warn">
+            거래일을 못 읽어서 <strong>오늘 날짜가 들어가 있어.</strong> 영수증이 오늘 것이
+            아니면 사진을 눌러 크게 보고 날짜를 고쳐줘.
+          </Banner>
+        )}
+        {dateWarn && (
+          <Banner kind="warn">
+            <div>
+              {dateWarn}
+              {dateAlt && (
+                <div className="rv-datefix">
+                  혹시 <strong>{dateAlt}</strong> 아니야?{' '}
+                  <button className="rv-linkbtn"
+                          onClick={() => set('purchased_at', dateAlt)}>
+                    이 날짜로 고치기
+                  </button>
+                </div>
+              )}
+            </div>
+          </Banner>
+        )}
 
         {/* 이미 넣은 영수증과 날짜·금액이 같을 때. 막지 않고 보여만 준다 —
             같은 날 같은 가게에서 두 번 사는 일도 실제로 있으니까. */}

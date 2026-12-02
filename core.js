@@ -224,9 +224,21 @@
 
     // 사진을 그대로 올리면 한 장에 3~5MB라 무료 저장소 1GB가 금방 찬다.
     // 긴 변 1600px, JPEG 품질 0.72면 영수증 글자는 멀쩡하면서 200KB 안팎이 된다.
+    // AI 로 보낼 수 있는 최대 크기. 워커의 MAX_IMAGE_B64(1,500,000) 와 짝이다.
+    // base64 는 원본보다 약 4/3 커지므로 바이트로는 이만큼이 상한이다.
+    MAX_AI_BYTES: 1050000,
+
+    // 사진을 줄인다.
+    //
+    // 긴 변 1600 으로 줄이던 때, 갤러리에서 고른 사진이 자주 안 읽혔다.
+    // 앱 카메라는 영수증만 꽉 채워 찍으니 1600 이 거의 다 영수증에 쓰여서
+    // 글자 한 줄이 15픽셀쯤 되는데, 식탁까지 같이 찍힌 폰 사진은 영수증에
+    // 900픽셀밖에 안 돌아가서 글자가 8픽셀로 뭉갠다. AI 가 못 읽는 게 당연하다.
+    // 2200 으로 올리면 그런 사진도 대개 읽히고, 나중에 세무사가 증빙 사진을
+    // 확대해 볼 때도 글자가 남는다.
     compressImage: function (file, maxSide, quality) {
-      maxSide = maxSide || 1600;
-      quality = quality || 0.72;
+      maxSide = maxSide || 2200;
+      quality = quality || 0.82;
       return new Promise(function (resolve, reject) {
         var url = URL.createObjectURL(file);
         var img = new Image();
@@ -249,6 +261,20 @@
         };
         img.src = url;
       });
+    },
+
+    // 해상도를 올린 만큼, 아주 큰 사진이 워커의 상한을 넘는 일이 생길 수 있다.
+    // 그때 그냥 실패하면 사람 눈에는 "인식이 안 돼" 로만 보이니까, 넘을 때만
+    // 한 단계씩 줄여서 통과시킨다. 대부분의 사진은 첫 번째에서 그대로 끝난다.
+    fitForAI: async function (blob) {
+      if (blob.size <= RV_UTIL.MAX_AI_BYTES) return blob;
+      var steps = [[1900, 0.78], [1600, 0.72], [1300, 0.68]];
+      for (var i = 0; i < steps.length; i++) {
+        var smaller = await RV_UTIL.compressImage(blob, steps[i][0], steps[i][1]);
+        if (smaller.size <= RV_UTIL.MAX_AI_BYTES) return smaller;
+        blob = smaller;
+      }
+      return blob;   // 여기까지 와도 보낸다. 거절은 워커가 판단할 일이다.
     },
 
     blobToDataUrl: function (blob) {
@@ -727,7 +753,9 @@
         throw new Error('로그인이 필요해요.');
       }
 
-      var dataUrl = await RV_UTIL.blobToDataUrl(blob);
+      // 저장용 사진은 그대로 두고, 보내는 것만 상한에 맞춘다.
+      var toSend = await RV_UTIL.fitForAI(blob);
+      var dataUrl = await RV_UTIL.blobToDataUrl(toSend);
       var base64 = dataUrl.split(',')[1];
       RV_AI.trace('보내는 중', { kb: Math.round(base64.length / 1024) });
 
